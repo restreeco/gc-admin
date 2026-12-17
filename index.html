@@ -1708,7 +1708,7 @@ window.FACILITY_CONFIG = {
       '</div>' +
       '<dl style="margin:0">' +
         row("예약일", esc(fmtDateLabel(b.date)) + " " + esc(b.time || "")) +
-        row("신청인", esc(b.applicantName || "-") + (b.relation ? " (" + esc(b.relation) + ")" : "")) +
+        row("신청인", esc(b.applicantName || "-") + (b.relation ? (/[()]/.test(b.relation) ? " " + esc(b.relation) : " (" + esc(b.relation) + ")") : "")) +
         row("연락처", tel ? '<a href="tel:' + esc(tel) + '">' + esc(b.phone) + '</a>' : esc(b.phone || "-")) +
         (b.type === "overnight" ? row("복귀 예정", esc(fmtDateLabel(b.returnDate) || "-")) : "") +
         (b.type === "hospital" ? row("병원", esc(b.hospitalName || "-")) : "") +
