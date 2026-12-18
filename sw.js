@@ -2,7 +2,7 @@
    © 2026 김종문 (Restree). All rights reserved.
    · 앱 껍데기(HTML·아이콘)를 캐시해 오프라인에서도 화면이 열립니다.
    · 예약 데이터는 항상 네트워크(Apps Script)에서 가져옵니다. */
-const CACHE_NAME = 'gc-admin-pwa-v1';
+const CACHE_NAME = 'gc-admin-pwa-v2';
 const ASSETS = [
   './',
   './index.html',

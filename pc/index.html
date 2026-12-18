@@ -2377,6 +2377,213 @@ window.FACILITY_CONFIG = {
     if (Date.now() - lastFetchAt > 15000) autoRefresh();
   });
 
+
+  /* ==========================================================================
+     재원·퇴소 명단 관리 (예약 차단) — 2026-12-18 (PC 관리자)
+     · 시트 「재원명단」 탭을 읽고 퇴소 처리·재원 해제를 관리합니다.
+     · 서버 미반영(Apps Script 재배포 전) · 독립 데모면 이 기기(localStorage) 명단으로 동작합니다.
+     ========================================================================== */
+  var RESIDENT_BASE = String(PREFIX || "facility_pc").replace(/_admin$|_pc$/, "");
+  var RESIDENT_KEY = RESIDENT_BASE + ".residents.v1";
+  var RESIDENT_MSG = "퇴소 처리된 어르신은 면회·외출·외박 예약을 접수할 수 없습니다. 시설에 문의해 주세요.";
+  var residentCache = [];
+  function residentNormName(v) { return String(v == null ? "" : v).replace(/\s+/g, "").trim(); }
+  function residentNowStr() { var n = new Date(); function p(x){return (x < 10 ? "0" : "") + x;} return n.getFullYear() + "-" + p(n.getMonth() + 1) + "-" + p(n.getDate()) + " " + p(n.getHours()) + ":" + p(n.getMinutes()); }
+  function residentLoadLocal() {
+    try { var a = JSON.parse(localStorage.getItem(RESIDENT_KEY) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  }
+  function residentSaveLocal(list) {
+    residentCache = Array.isArray(list) ? list : [];
+    try { localStorage.setItem(RESIDENT_KEY, JSON.stringify(residentCache)); } catch (e) {}
+  }
+  function residentNormList(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (r) {
+      var nm = typeof r === "string" ? r : String((r && r.name) || "").trim();
+      if (!nm) return;
+      var st = (r && typeof r === "object" && r.status) ? String(r.status) : "퇴소";
+      if (st !== "재원" && st !== "퇴소") st = "퇴소";
+      out.push({ name: nm, status: st, at: (r && r.at) ? String(r.at) : "", memo: (r && r.memo) ? String(r.memo) : "" });
+    });
+    return out;
+  }
+  function residentApiUrl() { try { return API_URL || ""; } catch (e) { return ""; } }
+  function residentApiGetList() {
+    var u = residentApiUrl();
+    if (!u) return Promise.resolve(null);
+    return fetch(u + (u.indexOf("?") !== -1 ? "&" : "?") + "action=residentList&_=" + Date.now(), { method: "GET", mode: "cors", cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) { return (data && data.ok === true && Array.isArray(data.residents)) ? data.residents : null; })
+      .catch(function () { return null; });
+  }
+  function residentApiPost(payload) {
+    var u = residentApiUrl();
+    if (!u) return Promise.resolve(null);
+    return fetch(u, { method: "POST", mode: "cors", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .catch(function () { return null; });
+  }
+  function residentCountDis() { return residentCache.filter(function (r) { return r.status === "퇴소"; }).length; }
+  function residentSetState(text, isErr) {
+    var t = $("#resStateText"); if (t) t.textContent = text;
+    var d = $("#resState"); if (d) d.style.color = isErr ? "#a1261f" : "";
+  }
+  function residentRender() {
+    var box = $("#resList"); if (!box) return;
+    var dis = residentCache.filter(function (r) { return r.status === "퇴소"; });
+    var act = residentCache.filter(function (r) { return r.status === "재원"; });
+    var badge = $("#resCountBadge"); if (badge) badge.textContent = "퇴소 " + dis.length + "명 · 재원 " + act.length + "명";
+    var nb = $("#badgeResCount"); if (nb) nb.textContent = String(dis.length);
+    if (!dis.length) { box.innerHTML = '<div style="padding:8px 2px;font-size:12.5px;color:#6b7264">퇴소자 명단이 비어 있습니다.</div>'; return; }
+    box.innerHTML = dis.map(function (r) {
+      var meta = [r.at, r.memo].filter(function (x) { return x; }).join(" · ");
+      return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 2px;border-top:1px solid #e4e8dc">' +
+        '<div style="min-width:0"><b style="font-size:14px">' + escapeHtml(r.name) + '</b>' +
+        (meta ? '<div style="font-size:11.5px;color:#6b7264;margin-top:1px">' + escapeHtml(meta) + '</div>' : '') +
+        '</div><button type="button" data-res-restore="' + escapeHtml(r.name) + '" style="flex:0 0 auto;height:30px;padding:0 10px;border-radius:8px;border:1px solid #cfd7c5;background:#fff;color:#262a21;font-weight:700;font-size:12px;cursor:pointer">재원(해제)</button></div>';
+    }).join("");
+    Array.prototype.forEach.call(box.querySelectorAll("[data-res-restore]"), function (btn) {
+      btn.addEventListener("click", function () { residentRestore(btn.getAttribute("data-res-restore")); });
+    });
+  }
+  function residentRefresh(showToast) {
+    residentCache = residentNormList(residentLoadLocal());
+    residentRender();
+    var u = residentApiUrl();
+    if (!u) { residentSetState("구글 시트 미연동 · 이 기기에 저장된 명단으로 동작합니다.", false); return Promise.resolve(residentCache); }
+    residentSetState("재원명단 확인 중…", false);
+    return residentApiGetList().then(function (serverList) {
+      if (serverList) {
+        residentSaveLocal(residentNormList(serverList));
+        residentRender();
+        residentSetState("시트 「재원명단」 연동 · 퇴소 " + residentCountDis() + "명 · 보호자 앱 예약 차단 적용", false);
+      } else {
+        residentSetState("이 기기에 저장된 명단으로 동작합니다. 시트 「재원명단」 자동 동기화는 Apps Script 재배포 후 켜집니다.", true);
+        if (showToast) toast("이 기기 저장 명단으로 표시했습니다. (서버 미반영)", false);
+      }
+      return residentCache;
+    });
+  }
+  function residentAdd() {
+    var inp = $("#resNameInput"); if (!inp) return;
+    var name = String(inp.value || "").trim().replace(/\s+/g, " ");
+    var memo = String(($("#resMemoInput") || {}).value || "").trim();
+    if (!name) { toast("퇴소 처리할 어르신 성함을 입력해 주세요.", true); return; }
+    if (name.length > 20) { toast("성함은 20자 이내로 입력해 주세요.", true); return; }
+    var u = residentApiUrl();
+    function localAdd() {
+      var list = residentNormList(residentCache);
+      var matched = list.filter(function (r) { return residentNormName(r.name) === residentNormName(name); });
+      var actives = matched.filter(function (r) { return r.status === "재원"; });
+      if (actives.length) {
+        actives.forEach(function (r) { r.status = "퇴소"; r.at = residentNowStr(); if (memo) r.memo = memo; });
+      } else if (!matched.length) {
+        list.push({ name: name, status: "퇴소", at: residentNowStr(), memo: memo });
+      } else { toast("이미 퇴소 명단에 있습니다.", true); return false; }
+      residentSaveLocal(list); residentRender();
+      return true;
+    }
+    function done(serverOk) {
+      inp.value = ""; if ($("#resMemoInput")) $("#resMemoInput").value = "";
+      residentRender();
+      residentSetState(serverOk ? ("시트 「재원명단」에 저장됨 · 퇴소 " + residentCountDis() + "명") : ("이 기기에 저장됨 · 퇴소 " + residentCountDis() + "명"), !serverOk);
+      toast(serverOk ? "퇴소 처리했습니다. 보호자 앱 예약이 차단됩니다." : "퇴소 처리했습니다. (이 기기 저장 — 서버 재배포 전)");
+    }
+    if (!u) { if (localAdd()) done(false); return; }
+    residentApiPost({ action: "residentDischarge", name: name, memo: memo }).then(function (res) {
+      if (res && res.ok === true) {
+        if (Array.isArray(res.residents)) residentSaveLocal(residentNormList(res.residents));
+        done(true);
+      } else if (res && res.ok === false && !/알 수 없는 action/i.test(String(res.error || ""))) {
+        toast("퇴소 처리 실패: " + (res.error || "응답 오류"), true);
+      } else {
+        if (localAdd()) done(false);
+      }
+    });
+  }
+  function residentRestore(name) {
+    var nm = String(name || "").trim();
+    if (!nm) return;
+    var u = residentApiUrl();
+    function localRestore() {
+      var list = residentNormList(residentCache), hit = 0;
+      list.forEach(function (r) { if (residentNormName(r.name) === residentNormName(nm) && r.status === "퇴소") { r.status = "재원"; hit++; } });
+      if (!hit) return false;
+      residentSaveLocal(list); residentRender(); return true;
+    }
+    function done(serverOk) {
+      residentRender();
+      residentSetState(serverOk ? ("시트 「재원명단」에서 재원으로 변경됨 · 퇴소 " + residentCountDis() + "명") : ("이 기기 명단에서 해제됨 · 퇴소 " + residentCountDis() + "명"), !serverOk);
+      toast(serverOk ? "재원으로 변경했습니다. 이제 예약이 허용됩니다." : "퇴소 명단에서 해제했습니다. (이 기기 저장 — 서버 재배포 전)");
+    }
+    if (!u) { if (localRestore()) done(false); return; }
+    residentApiPost({ action: "residentRestore", name: nm }).then(function (res) {
+      if (res && res.ok === true) {
+        if (Array.isArray(res.residents)) residentSaveLocal(residentNormList(res.residents));
+        done(true);
+      } else if (res && res.ok === false && !/알 수 없는 action/i.test(String(res.error || ""))) {
+        toast("해제 실패: " + (res.error || "응답 오류"), true);
+      } else {
+        if (localRestore()) done(false);
+      }
+    });
+  }
+  function residentInitPC() {
+    var ws = document.querySelector(".workspace") || document.querySelector(".main-wrap");
+    var menuTable = document.getElementById("menuTable");
+    if (!ws || !menuTable) return;
+    if (!document.getElementById("resView")) {
+      var view = document.createElement("div");
+      view.id = "resView";
+      view.hidden = true;
+      view.style.display = "none";
+      view.innerHTML = '<div class="res-card" style="max-width:820px;margin:6px 0;padding:18px 20px;background:#fff;border:1px solid #e4e8dc;border-radius:14px;box-shadow:0 4px 14px rgba(0,0,0,.04)"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><h2 style="margin:0;font-size:17px;font-weight:800">재원·퇴소 명단 <span style="font-weight:600;font-size:12.5px;color:#6b7264">(보호자 앱 예약 차단)</span></h2><b id="resCountBadge" style="font-size:12.5px;color:#6b7264">퇴소 0명 · 재원 0명</b></div><p style="margin:8px 0 12px;font-size:12.5px;color:#6b7264;line-height:1.55">퇴소 처리한 어르신은 보호자 앱에서 면회·외출·외박 예약이 차단됩니다. 같은 이름의 재원자가 있으면 예약이 허용되고, 명단에 없는 신규 입소자도 허용됩니다.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="resNameInput" type="text" maxlength="20" placeholder="어르신 성함 (예: 김순자)" autocomplete="off" style="flex:1 1 200px;min-width:0;height:38px;padding:0 12px;border:1px solid #cfd7c5;border-radius:9px;font-size:14px"><input id="resMemoInput" type="text" maxlength="60" placeholder="메모 (선택)" autocomplete="off" style="flex:1 1 200px;min-width:0;height:38px;padding:0 12px;border:1px solid #cfd7c5;border-radius:9px;font-size:14px"><button id="resAddBtn" type="button" style="height:38px;padding:0 16px;border:0;border-radius:9px;background:#546840;color:#fff;font-weight:800;font-size:13.5px;cursor:pointer">퇴소 처리</button><button id="resRefreshBtn" type="button" style="height:38px;padding:0 14px;border:1px solid #cfd7c5;border-radius:9px;background:#fff;color:#262a21;font-weight:700;font-size:13.5px;cursor:pointer">새로고침</button></div><div id="resState" style="margin-top:8px;font-size:12.5px;color:#6b7264"><span id="resStateText"></span></div><div id="resList" style="margin-top:8px"></div></div>';
+      ws.appendChild(view);
+    }
+    if (!document.getElementById("menuResident")) {
+      var item = document.createElement("button");
+      item.type = "button"; item.id = "menuResident";
+      item.className = menuTable.className; item.className = menuTable.className.replace(/\bactive\b/, "").trim();
+      item.style.cssText = "display:flex;align-items:center;gap:8px;width:100%";
+      item.innerHTML = '<span class="icon">🚫</span><span>재원·퇴소 관리</span><span class="count" id="badgeResCount">0</span>';
+      item.addEventListener("click", function () { switchView("discharged"); });
+      if (menuTable.parentNode) menuTable.parentNode.insertBefore(item, menuTable.nextSibling);
+    }
+    var addBtn = document.getElementById("resAddBtn");
+    if (addBtn) addBtn.addEventListener("click", residentAdd);
+    var rfBtn = document.getElementById("resRefreshBtn");
+    if (rfBtn) rfBtn.addEventListener("click", function () { residentRefresh(true); });
+    var nameInp = document.getElementById("resNameInput");
+    if (nameInp) nameInp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); residentAdd(); } });
+    residentRefresh(false);
+  }
+  residentInitPC();
+
+  /* 뷰 전환 — 기존 타임테이블/목록 렌더는 그대로 두고 'discharged' 뷰만 추가로 처리 */
+  var __resOrigRenderApp = renderApp;
+  renderApp = function () {
+    var rv = document.getElementById("resView");
+    if (state.currentView === "discharged") {
+      if (rv) { rv.hidden = false; rv.style.display = "block"; }
+      ["timetableView", "tableView"].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) { el.hidden = true; el.style.display = "none"; }
+      });
+      var mt = document.getElementById("menuTimetable"); if (mt) mt.classList.remove("active");
+      var mb = document.getElementById("menuTable"); if (mb) mb.classList.remove("active");
+      var mr = document.getElementById("menuResident"); if (mr) mr.classList.add("active");
+      var pt = document.getElementById("pageTitle"); if (pt) pt.textContent = "재원·퇴소 명단 관리";
+      return;
+    }
+    if (rv) { rv.hidden = true; rv.style.display = "none"; }
+    var mr2 = document.getElementById("menuResident"); if (mr2) mr2.classList.remove("active");
+    ["timetableView", "tableView"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.style.display = "";
+    });
+    return __resOrigRenderApp.apply(this, arguments);
+  };
+
   /* ===================== 시작 ===================== */
   checkAuth();
 })();
